@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Photo Booth</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#14121a;color:#f5f3fa;font:16px/1.4 system-ui,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:16px}
+h1{font-size:1.5rem;margin:8px 0 16px}
+h2{font-size:1rem;margin:0 0 8px}
+[hidden]{display:none!important}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.card{background:#211e2b;border-radius:14px;padding:16px}
+label{display:block;margin:0 0 12px;font-size:.9rem;color:#c9c4d8}
+input[type=text],select,input[type=file]{width:100%;margin-top:4px;padding:10px;border-radius:8px;border:1px solid #433d57;background:#14121a;color:inherit;font:inherit}
+button{padding:12px 20px;border:0;border-radius:10px;background:#ff4f87;color:#fff;font:600 1rem system-ui;cursor:pointer}
+button.alt{background:#3a3550}
+button:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;justify-content:center}
+.designs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.designs button{background:#14121a;border:2px solid transparent;padding:6px;font-size:.8rem}
+.designs button[aria-pressed=true]{border-color:#ff4f87}
+.designs canvas{width:100%;display:block;margin-bottom:4px}
+.stage{position:relative;background:#000;border-radius:14px;overflow:hidden;aspect-ratio:4/3;max-height:70vh;margin:0 auto}
+video{width:100%;height:100%;object-fit:cover}
+video.mirror{transform:scaleX(-1)}
+#count{position:absolute;inset:0;display:grid;place-items:center;font-size:28vmin;font-weight:800;text-shadow:0 4px 24px #000}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .35s}
+#flash.on{opacity:1;transition:none}
+#shot{text-align:center;margin:8px}
+#result{max-width:100%;max-height:75vh;display:block;margin:0 auto;border-radius:6px}
+#error{color:#ffb4b4}
+@media print{
+ @page{margin:0}
+ body{background:#fff}
+ body *{visibility:hidden}
+ #result{visibility:visible;position:fixed;top:0;left:50%;transform:translateX(-50%);height:100vh;max-height:100vh;border-radius:0}
+}
+</style>
+</head>
+<body>
+<main>
+<h1>📸 Photo Booth</h1>
+<p id="error" role="alert"></p>
+
+<section id="setup" class="grid">
+  <div class="card">
+    <h2>Event</h2>
+    <label>Event name<input type="text" id="name" maxlength="40" placeholder="Maria &amp; Juan's Wedding"></label>
+    <label>Event icon / logo<input type="file" id="icon" accept="image/*"></label>
+    <label>Camera<select id="camera"></select></label>
+    <label>Countdown<select id="secs"><option>3</option><option selected>5</option><option>10</option></select></label>
+    <label><input type="checkbox" id="mirror" checked> Mirror the camera</label>
+    <button class="alt" id="enable">Enable camera</button>
+  </div>
+  <div class="card">
+    <h2>Choose a design</h2>
+    <div class="designs" id="designs"></div>
+    <div class="row"><button id="open">Start booth</button></div>
+  </div>
+</section>
+
+<section id="booth" hidden>
+  <div class="stage"><video id="video" autoplay playsinline muted></video><div id="count" aria-live="assertive"></div><div id="flash"></div></div>
+  <p id="shot">Press Start or the spacebar</p>
+  <div class="row">
+    <button id="start">Start (3 photos)</button>
+    <button class="alt" id="full">Fullscreen</button>
+    <button class="alt" id="back">Settings</button>
+  </div>
+</section>
+
+<section id="review" hidden>
+  <img id="result" alt="Your photo strip">
+  <div class="row">
+    <button id="save">Download</button>
+    <button id="print">Print</button>
+    <button class="alt" id="again">Next guest</button>
+  </div>
+</section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const DESIGNS = [
+  {id:'classic', label:'Classic', bg:['#ffffff'], fg:'#1b1b1b', font:'Georgia,serif'},
+  {id:'noir',    label:'Black',   bg:['#111111'], fg:'#ffffff', font:'system-ui,sans-serif'},
+  {id:'gold',    label:'Elegant', bg:['#f8f1e4'], fg:'#8a6a1f', font:'Georgia,serif', border:'#b8933f'},
+  {id:'party',   label:'Confetti',bg:['#ff7aa8','#ffc65c'], fg:'#3b0d22', font:'system-ui,sans-serif', confetti:true},
+  {id:'neon',    label:'Neon',    bg:['#160a35','#3b0f66'], fg:'#6ffcff', font:'system-ui,sans-serif', border:'#ff3df2'},
+  {id:'ocean',   label:'Ocean',   bg:['#0f7c90','#9fe3d8'], fg:'#052a33', font:'system-ui,sans-serif'}
+];
+let design = DESIGNS[0], icon = null, stream = null, shots = [], busy = false, session = 0;
+
+const store = {
+  get(k){ try{return localStorage.getItem(k)}catch{return null} },
+  set(k,v){ try{localStorage.setItem(k,v)}catch{} }
+};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const show = id => ['setup','booth','review'].forEach(s => $(s).hidden = s !== id);
+
+// Cover-crop a photo into a box
+function cover(ctx, img, x, y, w, h){
+  const s = Math.max(w/img.width, h/img.height), sw = w/s, sh = h/s;
+  ctx.drawImage(img, (img.width-sw)/2, (img.height-sh)/2, sw, sh, x, y, w, h);
+}
+
+// 1200x3600 = 2x6 inch strip at 600 dpi
+function compose(d, photos, scale = 1){
+  const c = document.createElement('canvas');
+  c.width = 1200*scale; c.height = 3600*scale;
+  const x = c.getContext('2d'); x.scale(scale, scale);
+  const g = x.createLinearGradient(0,0,0,3600);
+  g.addColorStop(0, d.bg[0]); g.addColorStop(1, d.bg[1] || d.bg[0]);
+  x.fillStyle = g; x.fillRect(0,0,1200,3600);
+  if(d.confetti){
+    const colors = ['#fff','#5b2a86','#1fb6a6','#ff3d6e'];
+    for(let i=0;i<260;i++){
+      x.fillStyle = colors[i%4];
+      x.fillRect((i*397)%1200, (i*911)%3600, 14, 30);
+    }
+  }
+  for(let i=0;i<3;i++){
+    const y = 70 + i*870;
+    if(photos[i]) cover(x, photos[i], 70, y, 1060, 830);
+    else { x.fillStyle = '#8886'; x.fillRect(70,y,1060,830); }
+    if(d.border){ x.strokeStyle = d.border; x.lineWidth = 14; x.strokeRect(70,y,1060,830); }
+  }
+  // footer: icon, event name, date
+  if(icon){
+    const s = Math.min(620/icon.width, 430/icon.height);
+    const w = icon.width*s, h = icon.height*s;
+    x.drawImage(icon, 600-w/2, 2690+(430-h)/2, w, h);
+  }
+  x.fillStyle = d.fg; x.textAlign = 'center';
+  const name = $('name').value.trim() || 'Our Event';
+  x.font = `bold 90px ${d.font}`;
+  x.fillText(name, 600, icon ? 3300 : 3080, 1060);
+  x.font = `50px ${d.font}`;
+  x.fillText(new Date().toLocaleDateString('en-PH',{dateStyle:'long'}), 600, icon ? 3420 : 3200);
+  return c;
+}
+
+function drawDesigns(){
+  $('designs').replaceChildren(...DESIGNS.map(d => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('aria-pressed', d === design);
+    b.append(compose(d, [], .1), d.label);
+    b.onclick = () => { design = d; store.set('design', d.id); drawDesigns(); };
+    return b;
+  }));
+}
+
+function loadIcon(src){
+  const i = new Image();
+  i.onload = () => { icon = i; drawDesigns(); };
+  i.src = src;
+}
+
+$('icon').onchange = e => {
+  const f = e.target.files[0]; if(!f) return;
+  const r = new FileReader();
+  r.onload = () => { store.set('icon', r.result); loadIcon(r.result); };
+  r.readAsDataURL(f);
+};
+$('name').oninput = () => { store.set('name', $('name').value); drawDesigns(); };
+
+async function startCamera(){
+  $('error').textContent = '';
+  if(!navigator.mediaDevices?.getUserMedia){
+    $('error').textContent = 'Camera needs HTTPS or localhost, in Chrome or Edge.';
+    return false;
+  }
+  stream?.getTracks().forEach(t => t.stop());
+  const id = $('camera').value || store.get('camera');
+  const size = {width:{ideal:1920}, height:{ideal:1080}};
+  try{
+    try{
+      stream = await navigator.mediaDevices.getUserMedia({video:{...size, ...(id && {deviceId:{exact:id}})}});
+    }catch(err){
+      if(!id || err.name === 'NotAllowedError') throw err;
+      stream = await navigator.mediaDevices.getUserMedia({video:size}); // saved camera unplugged
+    }
+    $('video').srcObject = stream;
+    await $('video').play();
+    await listCameras();
+    return true;
+  }catch(err){
+    $('error').textContent = err.name === 'NotAllowedError'
+      ? 'Camera permission was blocked. Allow it in the browser address bar.'
+      : 'Could not open the camera. Check the cable and close other apps using it.';
+    return false;
+  }
+}
+
+async function listCameras(){
+  if(!navigator.mediaDevices?.enumerateDevices) return;
+  const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  const active = stream?.getVideoTracks()[0]?.getSettings().deviceId;
+  $('camera').replaceChildren(...cams.map((c,i) => new Option(c.label || `Camera ${i+1}`, c.deviceId)));
+  if(cams.some(c => c.deviceId === active)) $('camera').value = active;
+}
+
+const applyMirror = () => $('video').classList.toggle('mirror', $('mirror').checked);
+$('mirror').onchange = applyMirror;
+$('camera').onchange = () => { store.set('camera', $('camera').value); startCamera(); };
+navigator.mediaDevices?.addEventListener('devicechange', listCameras);
+$('enable').onclick = startCamera;
+
+function grab(){
+  const v = $('video'), c = document.createElement('canvas');
+  c.width = v.videoWidth; c.height = v.videoHeight;
+  const x = c.getContext('2d');
+  if($('mirror').checked){ x.translate(c.width,0); x.scale(-1,1); }
+  x.drawImage(v,0,0);
+  return c;
+}
+
+async function run(){
+  if(busy || $('booth').hidden || !$('video').videoWidth) return;
+  busy = true; $('start').disabled = true; shots = [];
+  const mine = ++session;
+  for(let n=0;n<3;n++){
+    $('shot').textContent = `Photo ${n+1} of 3`;
+    for(let s=+$('secs').value;s>0;s--){
+      $('count').textContent = s; await sleep(1000);
+      if(mine !== session) return;
+    }
+    $('count').textContent = '';
+    shots.push(grab());
+    $('flash').classList.add('on'); await sleep(80); $('flash').classList.remove('on');
+    await sleep(900);
+    if(mine !== session) return;
+  }
+  $('result').src = compose(design, shots).toDataURL('image/jpeg', .95);
+  show('review'); reset();
+}
+function reset(){
+  busy = false; $('start').disabled = false; $('count').textContent = '';
+  $('shot').textContent = 'Press Start or the spacebar';
+}
+
+$('open').onclick = async () => { if(stream?.active || await startCamera()) show('booth'); };
+$('start').onclick = run;
+$('back').onclick = () => { session++; reset(); show('setup'); };
+$('again').onclick = () => show('booth');
+$('full').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.();
+$('print').onclick = () => print();
+$('save').onclick = () => {
+  const a = document.createElement('a');
+  a.href = $('result').src;
+  a.download = `photobooth-${Date.now()}.jpg`;
+  a.click();
+};
+// Spacebar/Enter also works with USB clickers
+document.addEventListener('keydown', e => {
+  if((e.code === 'Space' || e.code === 'Enter') && !$('booth').hidden && !e.target.closest('button')){ e.preventDefault(); run(); }
+});
+
+$('name').value = store.get('name') || '';
+if(store.get('design')) design = DESIGNS.find(d => d.id === store.get('design')) || design;
+if(store.get('icon')) loadIcon(store.get('icon'));
+applyMirror(); drawDesigns(); listCameras();
+</script>
+</body>
+</html>
