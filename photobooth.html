@@ -15,14 +15,20 @@ h2{font-size:1rem;margin:0 0 8px}
 .card{background:#211e2b;border-radius:14px;padding:16px}
 label{display:block;margin:0 0 12px;font-size:.9rem;color:#c9c4d8}
 input[type=text],select,input[type=file]{width:100%;margin-top:4px;padding:10px;border-radius:8px;border:1px solid #433d57;background:#14121a;color:inherit;font:inherit}
+input[type=color]{width:100%;height:42px;padding:2px;margin-top:4px;border-radius:8px;border:1px solid #433d57;background:#14121a}
+input[type=range]{width:100%;margin-top:8px}
 button{padding:12px 20px;border:0;border-radius:10px;background:#ff4f87;color:#fff;font:600 1rem system-ui;cursor:pointer}
 button.alt{background:#3a3550}
 button:disabled{opacity:.5;cursor:default}
 .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;justify-content:center}
 .designs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-.designs button{background:#14121a;border:2px solid transparent;padding:6px;font-size:.8rem}
-.designs button[aria-pressed=true]{border-color:#ff4f87}
+.designs button,.layouts button{background:#14121a;border:2px solid transparent;padding:6px;font-size:.8rem;color:inherit}
+.designs button[aria-pressed=true],.layouts button[aria-pressed=true]{border-color:#ff4f87}
 .designs canvas{width:100%;display:block;margin-bottom:4px}
+.layouts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:18px}
+.layouts canvas{width:100%;height:56px;object-fit:contain;display:block;margin-bottom:4px}
+.editor{margin-top:16px;border-top:1px solid #433d57;padding-top:14px;display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+.editor .full{grid-column:1/-1}
 .stage{position:relative;background:#000;border-radius:14px;overflow:hidden;aspect-ratio:4/3;max-height:70vh;margin:0 auto}
 video{width:100%;height:100%;object-fit:cover}
 video.mirror{transform:scaleX(-1)}
@@ -36,7 +42,7 @@ video.mirror{transform:scaleX(-1)}
  @page{margin:0}
  body{background:#fff}
  body *{visibility:hidden}
- #result{visibility:visible;position:fixed;top:0;left:50%;transform:translateX(-50%);height:100vh;max-height:100vh;border-radius:0}
+ #result{visibility:visible;position:fixed;top:0;left:0;width:100vw;height:100vh;max-width:none;max-height:none;object-fit:contain;border-radius:0}
 }
 </style>
 </head>
@@ -56,8 +62,39 @@ video.mirror{transform:scaleX(-1)}
     <button class="alt" id="enable">Enable camera</button>
   </div>
   <div class="card">
-    <h2>Choose a design</h2>
+    <h2>Layout</h2>
+    <div class="layouts" id="layouts"></div>
+    <h2>Design</h2>
     <div class="designs" id="designs"></div>
+
+    <div class="editor" id="editor" hidden>
+      <label>Background<input type="color" id="cbg1"></label>
+      <label>Background 2 (gradient)<input type="color" id="cbg2"></label>
+      <label>Text color<input type="color" id="cfg"></label>
+      <label>Font
+        <select id="cfont">
+          <option value="Georgia,serif">Serif</option>
+          <option value="system-ui,sans-serif">Clean</option>
+          <option value="Impact,Haettenschweiler,'Arial Narrow Bold',sans-serif">Bold</option>
+          <option value="'Brush Script MT','Segoe Script',cursive">Handwritten</option>
+          <option value="'Courier New',monospace">Typewriter</option>
+        </select>
+      </label>
+      <label class="full"><input type="checkbox" id="cborderOn"> Frame around photos</label>
+      <label>Frame color<input type="color" id="cborder"></label>
+      <label>Frame thickness<input type="range" id="cbw" min="2" max="40"></label>
+      <label class="full">Pattern
+        <select id="cpattern">
+          <option value="none">None</option>
+          <option value="confetti">Confetti</option>
+          <option value="dots">Dots</option>
+          <option value="stripes">Stripes</option>
+        </select>
+      </label>
+      <label class="full">Background picture (optional)<input type="file" id="cbgimg" accept="image/*"></label>
+      <div class="full row" style="margin:0 0 4px"><button class="alt" id="cbgclear" type="button">Remove picture</button></div>
+    </div>
+
     <div class="row"><button id="open">Start booth</button></div>
   </div>
 </section>
@@ -84,90 +121,202 @@ video.mirror{transform:scaleX(-1)}
 
 <script>
 const $ = id => document.getElementById(id);
+
+// Layouts: canvas size, the 3 photo slots [x,y,w,h], and the footer box for icon + name + date
+const LAYOUTS = [
+  {id:'strip', label:'Tall strip', w:1200, h:3600,
+   slots:[[70,70,1060,830],[70,940,1060,830],[70,1810,1060,830]], footer:[70,2680,1060,840]},
+  {id:'wide', label:'Wide strip', w:3600, h:1200,
+   slots:[[70,70,1100,820],[1250,70,1100,820],[2430,70,1100,820]], footer:[70,930,3460,230]},
+  {id:'card', label:'4x6 card', w:1200, h:1800,
+   slots:[[60,60,1080,690],[60,790,525,525],[615,790,525,525]], footer:[60,1350,1080,390]},
+  {id:'landscape', label:'Landscape', w:1800, h:1200,
+   slots:[[60,60,1020,830],[1120,60,620,400],[1120,490,620,400]], footer:[60,930,1680,210]}
+];
+
 const DESIGNS = [
   {id:'classic', label:'Classic', bg:['#ffffff'], fg:'#1b1b1b', font:'Georgia,serif'},
   {id:'noir',    label:'Black',   bg:['#111111'], fg:'#ffffff', font:'system-ui,sans-serif'},
   {id:'gold',    label:'Elegant', bg:['#f8f1e4'], fg:'#8a6a1f', font:'Georgia,serif', border:'#b8933f'},
-  {id:'party',   label:'Confetti',bg:['#ff7aa8','#ffc65c'], fg:'#3b0d22', font:'system-ui,sans-serif', confetti:true},
+  {id:'party',   label:'Confetti',bg:['#ff7aa8','#ffc65c'], fg:'#3b0d22', font:'system-ui,sans-serif', pattern:'confetti'},
   {id:'neon',    label:'Neon',    bg:['#160a35','#3b0f66'], fg:'#6ffcff', font:'system-ui,sans-serif', border:'#ff3df2'},
   {id:'ocean',   label:'Ocean',   bg:['#0f7c90','#9fe3d8'], fg:'#052a33', font:'system-ui,sans-serif'}
 ];
-let design = DESIGNS[0], icon = null, stream = null, shots = [], busy = false, session = 0;
+
+const CUSTOM_DEFAULT = {bg1:'#ffffff', bg2:'#ffd1e3', fg:'#2b1b3d', font:'Georgia,serif',
+  borderOn:true, border:'#ff4f87', bw:14, pattern:'none'};
 
 const store = {
   get(k){ try{return localStorage.getItem(k)}catch{return null} },
-  set(k,v){ try{localStorage.setItem(k,v)}catch{} }
+  set(k,v){ try{localStorage.setItem(k,v)}catch{} },
+  del(k){ try{localStorage.removeItem(k)}catch{} }
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const show = id => ['setup','booth','review'].forEach(s => $(s).hidden = s !== id);
 
-// Cover-crop a photo into a box
+let layout = LAYOUTS[0], designId = 'classic', icon = null, customBg = null;
+let stream = null, shots = [], busy = false, session = 0;
+let custom = {...CUSTOM_DEFAULT};
+try{ Object.assign(custom, JSON.parse(store.get('custom') || '{}')); }catch{}
+
+const getDesign = () => designId === 'custom'
+  ? {id:'custom', label:'Custom', bg:[custom.bg1, custom.bg2], fg:custom.fg, font:custom.font,
+     border:custom.borderOn ? custom.border : null, bw:custom.bw, pattern:custom.pattern, bgImg:customBg}
+  : DESIGNS.find(d => d.id === designId) || DESIGNS[0];
+
+// Cover-crop an image into a box
 function cover(ctx, img, x, y, w, h){
   const s = Math.max(w/img.width, h/img.height), sw = w/s, sh = h/s;
   ctx.drawImage(img, (img.width-sw)/2, (img.height-sh)/2, sw, sh, x, y, w, h);
 }
 
-// 1200x3600 = 2x6 inch strip at 600 dpi
-function compose(d, photos, scale = 1){
-  const c = document.createElement('canvas');
-  c.width = 1200*scale; c.height = 3600*scale;
-  const x = c.getContext('2d'); x.scale(scale, scale);
-  const g = x.createLinearGradient(0,0,0,3600);
-  g.addColorStop(0, d.bg[0]); g.addColorStop(1, d.bg[1] || d.bg[0]);
-  x.fillStyle = g; x.fillRect(0,0,1200,3600);
-  if(d.confetti){
-    const colors = ['#fff','#5b2a86','#1fb6a6','#ff3d6e'];
-    for(let i=0;i<260;i++){
-      x.fillStyle = colors[i%4];
-      x.fillRect((i*397)%1200, (i*911)%3600, 14, 30);
-    }
+function drawPattern(x, p, w, h, fg){
+  if(p === 'confetti'){
+    const colors = ['#fff','#5b2a86','#1fb6a6','#ff3d6e'], n = Math.round(w*h/16600);
+    for(let i=0;i<n;i++){ x.fillStyle = colors[i%4]; x.fillRect((i*397)%w, (i*911)%h, 14, 30); }
+  }else if(p === 'dots'){
+    x.globalAlpha = .22; x.fillStyle = fg;
+    for(let py=45;py<h;py+=90) for(let px=((py/90)%2?0:45);px<w;px+=90){ x.beginPath(); x.arc(px,py,12,0,7); x.fill(); }
+    x.globalAlpha = 1;
+  }else if(p === 'stripes'){
+    x.globalAlpha = .1; x.fillStyle = fg;
+    for(let px=0;px<w;px+=100) x.fillRect(px,0,50,h);
+    x.globalAlpha = 1;
   }
-  for(let i=0;i<3;i++){
-    const y = 70 + i*870;
-    if(photos[i]) cover(x, photos[i], 70, y, 1060, 830);
-    else { x.fillStyle = '#8886'; x.fillRect(70,y,1060,830); }
-    if(d.border){ x.strokeStyle = d.border; x.lineWidth = 14; x.strokeRect(70,y,1060,830); }
+}
+
+function setFont(x, weight, px, fam, text, maxw){
+  while(px > 10){
+    x.font = `${weight} ${px}px ${fam}`;
+    if(x.measureText(text).width <= maxw) break;
+    px *= .94;
   }
-  // footer: icon, event name, date
-  if(icon){
-    const s = Math.min(620/icon.width, 430/icon.height);
-    const w = icon.width*s, h = icon.height*s;
-    x.drawImage(icon, 600-w/2, 2690+(430-h)/2, w, h);
-  }
-  x.fillStyle = d.fg; x.textAlign = 'center';
+}
+
+function drawFooter(x, d, [fx,fy,fw,fh]){
   const name = $('name').value.trim() || 'Our Event';
-  x.font = `bold 90px ${d.font}`;
-  x.fillText(name, 600, icon ? 3300 : 3080, 1060);
-  x.font = `50px ${d.font}`;
-  x.fillText(new Date().toLocaleDateString('en-PH',{dateStyle:'long'}), 600, icon ? 3420 : 3200);
+  const date = new Date().toLocaleDateString('en-PH',{dateStyle:'long'});
+  x.fillStyle = d.fg; x.textAlign = 'center'; x.textBaseline = 'middle';
+  let cx = fx+fw/2, tw = fw, nameY, dateY, nameSize, dateSize;
+  if(fw > fh*2){                      // wide footer: icon left, text right
+    let tx = fx;
+    if(icon){
+      const B = fh*.9, s = Math.min(B/icon.width, B/icon.height), w = icon.width*s, h = icon.height*s;
+      x.drawImage(icon, fx+(B-w)/2, fy+(fh-h)/2, w, h);
+      tx = fx+B+fh*.15;
+    }
+    tw = fx+fw-tx; cx = tx+tw/2;
+    nameY = fy+fh*.38; dateY = fy+fh*.74; nameSize = fh*.34; dateSize = fh*.17;
+  }else{                              // tall footer: icon on top, text below
+    if(icon){
+      const bw = fw*.6, bh = fh*.5, s = Math.min(bw/icon.width, bh/icon.height), w = icon.width*s, h = icon.height*s;
+      x.drawImage(icon, cx-w/2, fy+(bh-h)/2, w, h);
+    }
+    nameY = fy+fh*(icon?.74:.4); dateY = fy+fh*(icon?.88:.54);
+    nameSize = fw*.085; dateSize = fw*.047;
+  }
+  setFont(x,'bold',nameSize,d.font,name,tw*.96); x.fillText(name,cx,nameY);
+  setFont(x,'normal',dateSize,d.font,date,tw*.96); x.fillText(date,cx,dateY);
+}
+
+function compose(d, photos, scale = 1, lay = layout){
+  const c = document.createElement('canvas');
+  c.width = Math.round(lay.w*scale); c.height = Math.round(lay.h*scale);
+  const x = c.getContext('2d'); x.scale(scale, scale);
+  if(d.bgImg) cover(x, d.bgImg, 0, 0, lay.w, lay.h);
+  else{
+    const g = x.createLinearGradient(0,0,0,lay.h);
+    g.addColorStop(0, d.bg[0]); g.addColorStop(1, d.bg[1] || d.bg[0]);
+    x.fillStyle = g; x.fillRect(0,0,lay.w,lay.h);
+  }
+  drawPattern(x, d.pattern, lay.w, lay.h, d.fg);
+  lay.slots.forEach(([sx,sy,sw,sh], i) => {
+    if(photos[i]) cover(x, photos[i], sx, sy, sw, sh);
+    else{ x.fillStyle = '#8886'; x.fillRect(sx,sy,sw,sh); }
+    if(d.border){ x.strokeStyle = d.border; x.lineWidth = d.bw ?? 14; x.strokeRect(sx,sy,sw,sh); }
+  });
+  drawFooter(x, d, lay.footer);
   return c;
 }
 
-function drawDesigns(){
-  $('designs').replaceChildren(...DESIGNS.map(d => {
+function layoutThumb(l){
+  const c = document.createElement('canvas'); c.width = 120; c.height = 80;
+  const x = c.getContext('2d'), s = Math.min(116/l.w, 76/l.h), ox = (120-l.w*s)/2, oy = (80-l.h*s)/2;
+  x.fillStyle = '#f5f3fa'; x.fillRect(ox,oy,l.w*s,l.h*s);
+  x.fillStyle = '#8a86a0'; l.slots.forEach(([a,b,w,h]) => x.fillRect(ox+a*s,oy+b*s,w*s,h*s));
+  x.fillStyle = '#cfc9e0'; const f = l.footer; x.fillRect(ox+f[0]*s,oy+f[1]*s,f[2]*s,f[3]*s);
+  return c;
+}
+
+function drawLayouts(){
+  $('layouts').replaceChildren(...LAYOUTS.map(l => {
     const b = document.createElement('button');
-    b.type = 'button';
-    b.setAttribute('aria-pressed', d === design);
-    b.append(compose(d, [], .1), d.label);
-    b.onclick = () => { design = d; store.set('design', d.id); drawDesigns(); };
+    b.type = 'button'; b.setAttribute('aria-pressed', l === layout);
+    b.append(layoutThumb(l), l.label);
+    b.onclick = () => { layout = l; store.set('layout', l.id); drawLayouts(); drawDesigns(); };
     return b;
   }));
 }
 
-function loadIcon(src){
-  const i = new Image();
-  i.onload = () => { icon = i; drawDesigns(); };
-  i.src = src;
+function drawDesigns(){
+  const list = [...DESIGNS, {id:'custom', label:'✏️ Create your own'}];
+  $('designs').replaceChildren(...list.map(d => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.setAttribute('aria-pressed', d.id === designId);
+    b.append(compose(d.id === 'custom' ? getDesign() : d, [], .1), d.label);
+    b.onclick = () => {
+      designId = d.id; store.set('design', d.id);
+      $('editor').hidden = d.id !== 'custom';
+      drawDesigns();
+    };
+    return b;
+  }));
 }
+
+// --- custom design editor
+const fields = {cbg1:'bg1', cbg2:'bg2', cfg:'fg', cfont:'font', cborder:'border', cbw:'bw', cpattern:'pattern'};
+function syncEditor(){
+  for(const [id,key] of Object.entries(fields)) $(id).value = custom[key];
+  $('cborderOn').checked = custom.borderOn;
+}
+$('editor').addEventListener('input', e => {
+  if(e.target.type === 'file') return;
+  for(const [id,key] of Object.entries(fields)) custom[key] = id === 'cbw' ? +$(id).value : $(id).value;
+  custom.borderOn = $('cborderOn').checked;
+  store.set('custom', JSON.stringify(custom));
+  drawDesigns();
+});
+
+function readImage(file, max, done){
+  const r = new FileReader();
+  r.onload = () => {
+    const i = new Image();
+    i.onload = () => {
+      const s = Math.min(1, max/Math.max(i.width, i.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(i.width*s); c.height = Math.round(i.height*s);
+      c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
+      done(c.toDataURL('image/jpeg', .85));
+    };
+    i.src = r.result;
+  };
+  r.readAsDataURL(file);
+}
+function loadImg(src, cb){ const i = new Image(); i.onload = () => cb(i); i.src = src; }
+
+$('cbgimg').onchange = e => {
+  const f = e.target.files[0]; if(!f) return;
+  readImage(f, 1600, url => { store.set('custombg', url); loadImg(url, i => { customBg = i; drawDesigns(); }); });
+};
+$('cbgclear').onclick = () => { customBg = null; store.del('custombg'); $('cbgimg').value = ''; drawDesigns(); };
 
 $('icon').onchange = e => {
   const f = e.target.files[0]; if(!f) return;
-  const r = new FileReader();
-  r.onload = () => { store.set('icon', r.result); loadIcon(r.result); };
-  r.readAsDataURL(f);
+  readImage(f, 800, url => { store.set('icon', url); loadImg(url, i => { icon = i; drawDesigns(); }); });
 };
 $('name').oninput = () => { store.set('name', $('name').value); drawDesigns(); };
 
+// --- camera
 async function startCamera(){
   $('error').textContent = '';
   if(!navigator.mediaDevices?.getUserMedia){
@@ -235,7 +384,7 @@ async function run(){
     await sleep(900);
     if(mine !== session) return;
   }
-  $('result').src = compose(design, shots).toDataURL('image/jpeg', .95);
+  $('result').src = compose(getDesign(), shots).toDataURL('image/jpeg', .95);
   show('review'); reset();
 }
 function reset(){
@@ -260,10 +409,16 @@ document.addEventListener('keydown', e => {
   if((e.code === 'Space' || e.code === 'Enter') && !$('booth').hidden && !e.target.closest('button')){ e.preventDefault(); run(); }
 });
 
+// --- restore saved settings
 $('name').value = store.get('name') || '';
-if(store.get('design')) design = DESIGNS.find(d => d.id === store.get('design')) || design;
-if(store.get('icon')) loadIcon(store.get('icon'));
-applyMirror(); drawDesigns(); listCameras();
+layout = LAYOUTS.find(l => l.id === store.get('layout')) || layout;
+const savedDesign = store.get('design');
+if(savedDesign === 'custom' || DESIGNS.some(d => d.id === savedDesign)) designId = savedDesign;
+$('editor').hidden = designId !== 'custom';
+syncEditor();
+if(store.get('icon')) loadImg(store.get('icon'), i => { icon = i; drawDesigns(); });
+if(store.get('custombg')) loadImg(store.get('custombg'), i => { customBg = i; drawDesigns(); });
+applyMirror(); drawLayouts(); drawDesigns(); listCameras();
 </script>
 </body>
 </html>
